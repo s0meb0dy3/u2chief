@@ -1,0 +1,23 @@
+# Dependencies and caches
+node_modules/
+.cache/
+.npm/
+
+# Local DSH profiles, credentials and environment overrides
+.dsh/
+.env
+.env.*
+!.env.example
+
+# Packages, screenshots and test artifacts
+/output/
+/dist/
+/coverage/
+/.playwright-mcp/
+/.playwright-cli/
+/playwright-report/
+/test-results/
+
+# Local diagnostics and macOS metadata
+*.log
+.DS_Store
