@@ -13,7 +13,11 @@ async function setup(t) {
   const ctx = {
     profileContext: { name: 'desktop', home },
     workspaceRegistry: { archivedSessionIds: [] },
-    tools: { get: name => ['send_to_user', 'project_list', 'working_state'].includes(name) },
+    tools: { get: name => name === 'assignment_create'
+      ? { parameters: { properties: { description: { type: 'string' } } } }
+      : ['send_to_user', 'project_list', 'working_state'].includes(name) },
+    provide() {},
+    effect() {},
     sessions: { flush: async () => true },
     workingDirectory: { get: session => session.header.cwd },
     agentPresets: { presetForSession: session => session.header.agentPreset },
@@ -94,11 +98,13 @@ test('Chief 被换成执行模式时中止该步，普通会话正常执行', as
   assert.equal(await check({ agent: ordinary }, next), 'allowed')
 })
 
-test('识别仍只有发送工具的旧预设，重载不新建会话', async t => {
+test('识别旧版及缺少活动描述的派单预设，重载不新建会话', async t => {
   const { ctx, open, creations } = await setup(t)
   const { sessionId } = await open()
   const current = ctx.tools
   ctx.tools = { get: name => name === 'send_to_user' }
+  assert.deepEqual(await open(), { error: 'reload' })
+  ctx.tools = { get: () => ({ parameters: { properties: {} } }) }
   assert.deepEqual(await open(), { error: 'reload' })
   ctx.tools = current
   assert.deepEqual(await open(), { sessionId })

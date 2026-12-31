@@ -66,7 +66,7 @@ test('每条新输入最多提醒一次，已送达和已取消的轮次不提�
 
 // Exercise the shipped DSH Client registration with a synthetic event window.
 function client() {
-  let definition, reply, snapshot, revision = 0
+  let definition, reply, dock, snapshot, revision = 0
   const source = { getSnapshot: () => snapshot }
   const sessions = {
     list: { getSnapshot: () => ({ byId: { main: { id: 'main', projectionValues: { agentPreset: 'u2chief' } } } }) },
@@ -76,7 +76,10 @@ function client() {
     sessions, effect() {}, locale: { bind: () => key => key },
     slots: {
       inject: (_, register) => register(),
-      register: (props, component) => { if (props.key === 'u2chief-message') reply = component },
+      register: (props, component) => {
+        if (props.key === 'u2chief-message') reply = component
+        if (props.id === 'u2chief-activity') dock = component
+      },
     },
     uiConversation: { events: { register: value => { definition = value } } },
   }
@@ -89,6 +92,11 @@ function client() {
       snapshot = { revision: ++revision, entries: events.map(wrap), change: { kind, entries: changed.map(wrap) } }
     },
     match(event) { return definition.match(event) },
+    activity({ preset = 'u2chief', running = true, waiting = false } = {}) {
+      const slot = dock({ session: { sessionId: 'main', running }, useProjection: () => preset,
+        useSessionStatus: read => read(new Map([['main', { pendingInteraction: waiting }]])) })
+      return slot?.props.events?.activity(source)
+    },
     view(event) {
       const match = definition.match(event)
       assert.ok(match.exclusive)
@@ -171,4 +179,122 @@ test('文件工具的回报不会被当成发言，原生审批仍交给 DSH 处
   assert.equal(ui.view(read), null)
   assert.equal(ui.view(result), null)
   assert.equal(ui.match(approval), null)
+})
+
+test('任务报告不生成聊天气泡，结案后提醒发言，成功返工允许静默结束', async () => {
+  const ui = client()
+  const report = { seq: 1, type: 'user/message', data: { source: { kind: 'u2chief-task-report', session_id: 'w' },
+    content: [{ type: 'text', text: '内部报告与工具细节' }] } }
+  ui.set([report, call, result])
+  assert.equal(ui.view(report), null)
+  assert.ok(!ui.view(result).data.quote)
+  let stop
+  apply({ tools: { register() {} }, on: (_, fn) => { stop = fn } })
+  for (const state of ['completed', 'running']) {
+    const events = [report, { ...result, data: { ...result.data, meta: { u2chiefTask: { session_id: 'w', state } } } }]
+    await stop(execution(events))
+    assert.equal(events.length, state === 'completed' ? 3 : 2)
+  }
+})
+
+function firstStep(events, preset = 'u2chief') {
+  let before
+  apply({ tools: { register() {} }, on(type, handler) { if (type === 'tools/pre-execute') before = handler } })
+  const exec = execution(events)
+  exec.agent.session.header = { agentPreset: preset }
+  return async (name, args = {}) => before({ ...exec, name, arguments: args }, () => ({ kind: 'allow' }))
+}
+
+test('首句前拒绝执行，混合批次不放行，单独送达后才继续', async () => {
+  const events = [user]
+  const before = firstStep(events)
+  assert.equal((await before('project_list')).kind, 'deny')
+  const batch = names => ({ type: 'assistant/message', data: {
+    message: { content: names.map(name => ({ type: 'tool-call', name })) },
+  } })
+  events.push(batch(['send_to_user', 'assignment_create']))
+  assert.equal((await before('send_to_user', { content: '我来安排。' })).kind, 'deny')
+  assert.equal((await before('assignment_create')).kind, 'deny')
+  events.push(batch(['send_to_user']))
+  assert.equal((await before('send_to_user', { content: '我来安排。' })).kind, 'allow')
+  events.push({ ...result, data: { ...result.data, message: { ...result.data.message, isError: true } } })
+  assert.equal((await before('read')).kind, 'deny')
+  events.push(call, result)
+  assert.equal((await before('read')).kind, 'allow')
+  events.push(user)
+  assert.equal((await before('bash')).kind, 'deny')
+})
+
+test('首条确认最多 140 字，链接目标不计入，直接回答和详细交付允许长文', async () => {
+  const events = [user]
+  const send = (content, end_turn = false) => firstStep(events)('send_to_user', { content, end_turn })
+  const long = '好'.repeat(141)
+  assert.equal((await send('💡'.repeat(140))).kind, 'allow')
+  assert.equal((await send(long)).kind, 'deny')
+  assert.equal((await send(['好'.repeat(80), '好'.repeat(80)])).kind, 'deny')
+  assert.equal((await send('[任务](https://example.com/' + long + ')')).kind, 'allow')
+  assert.equal((await send(long, true)).kind, 'allow')
+  events.push(call, result)
+  assert.equal((await send(long)).kind, 'allow')
+})
+
+test('原生 Worker、后台回报、独立系统轮次均不强制发首句', async () => {
+  assert.equal((await firstStep([user], 'standard')('read')).kind, 'allow')
+  for (const kind of ['u2chief-task-report', 'tool-jobs']) {
+    const events = [user, { type: 'turn/start' }, { type: 'user/message', data: { source: { kind, session_id: 'w' } } }]
+    assert.equal((await firstStep(events)('read')).kind, 'allow')
+  }
+  const events = Array.from({ length: 37 }, () => user)
+  events.push({ type: 'turn/start' }, ...Array.from({ length: 20 }, () => ({ type: 'step/start' })))
+  assert.equal((await firstStep(events)('read')).kind, 'allow')
+})
+
+test('活动只显示在运行中的 Chief，描述优先，隐藏草稿、部分参数和内部标识', () => {
+  const ui = client()
+  const events = [{ type: 'turn/start' }, user]
+  const add = (type, data) => {
+    const event = { type, data, seq: events.length }
+    events.push(event)
+    ui.set(events, 'append', [event])
+  }
+  ui.set(events)
+  assert.equal(ui.activity().kind, 'thinking')
+  for (const state of [{ preset: 'standard' }, { running: false }, { waiting: true }]) assert.equal(ui.activity(state), undefined)
+  add('assistant/live-chunk', { chunk: { type: 'text-delta', text: '内部草稿' } })
+  assert.equal(ui.activity().kind, 'thinking')
+  add('assistant/live-chunk', { chunk: { type: 'tool-call-delta', name: 'assignment_create', argumentsDelta: '隐藏参数' } })
+  assert.equal(ui.activity().kind, 'dispatch')
+  add('tool/call', { name: 'assignment_create', arguments: JSON.stringify({ title: '只读检查', description: '核对  项目\n配置' }) })
+  assert.equal(ui.activity().detail, '核对 项目 配置')
+  assert.equal(ui.view(events.at(-1)), null)
+  add('tool/call', { name: 'working_state', arguments: '{"action":"assignments"}' })
+  assert.equal(ui.activity().kind, 'progress')
+  add('tool/call', { name: 'assignment_send', arguments: '{"session_id":"private","reason":"rework"}' })
+  assert.equal(ui.activity().kind, 'rework')
+  add('tool/call', { name: 'assignment_summary', arguments: '{"description":"' + '💡'.repeat(75) + '"}' })
+  assert.equal(Array.from(ui.activity().detail).length, 60)
+  add('tool/call', { name: 'bash', arguments: '{"command":"never print me"}' })
+  assert.equal(ui.activity().kind, 'command')
+  assert.ok(!JSON.stringify(ui.activity()).includes('never print me'))
+  add('turn/end', { reason: { kind: 'completed' } })
+  assert.equal(ui.activity(), undefined)
+  ui.set(events)
+  assert.equal(ui.activity(), undefined)
+})
+
+test('验收及文件检查状态按当前模型步骤聚合，不暴露路径', () => {
+  const ui = client()
+  const events = [{ type: 'user/message', data: { source: { kind: 'u2chief-task-report', state: 'review' } } }]
+  ui.set(events)
+  assert.equal(ui.activity().kind, 'review')
+  const read = file_path => {
+    events.push({ type: 'tool/call', data: { name: 'read', arguments: JSON.stringify({ file_path }) } })
+    ui.set(events)
+    return ui.activity()
+  }
+  assert.equal(read('/secret/a.js').value, 'a.js')
+  assert.equal(read('/secret/a.js').value, 'a.js')
+  assert.equal(read('/other/b.js').value, '2')
+  events.push({ type: 'step/start' })
+  assert.equal(read('C:\\project\\readme.md').value, 'readme.md')
 })

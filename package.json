@@ -1,6 +1,6 @@
 {
   "name": "u2chief",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "A persistent DSH coordinator for registered workspaces, decisions and verified results.",
   "private": true,
   "type": "module",
@@ -14,7 +14,8 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./delivery": "./delivery.js",
-    "./coordination": "./coordination.js"
+    "./coordination": "./coordination.js",
+    "./assignment-tools": "./assignment-tools.js"
   },
   "files": [
     "index.js",
@@ -23,10 +24,14 @@
     "locale/*.json",
     "icon.svg",
     "delivery.js",
-    "coordination.js"
+    "coordination.js",
+    "assignment-tools.js",
+    "assignments.js",
+    "review.js"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:dsh": "ELECTRON_RUN_AS_NODE=1 '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness' test/dsh-runtime.cjs"
   },
   "dsh": {
     "bundle": {

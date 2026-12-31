@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { activityDescription } from './assignment-tools.js'
 
-export const inject = ['tools', 'workspaceRegistry']
+export const inject = ['tools', 'workspaceRegistry', 'u2chiefAssignments']
 
 const string = { type: 'string' }
 const integer = { type: 'integer' }
@@ -184,7 +185,9 @@ function workingState(items, args) {
 }
 
 function tool(name, description, properties, required, execute, output = jsonOutput) {
-  return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false }, execute, output }
+  return { name, description, parameters: {
+    type: 'object', properties: { description: activityDescription, ...properties }, required, additionalProperties: false,
+  }, execute, output }
 }
 
 export function apply(ctx) {
@@ -202,9 +205,11 @@ export function apply(ctx) {
     { message_id: string, context: integer, offset: integer }, ['message_id'],
     async (args, exec) => readMessage((await read(exec)).messages, args)))
   ctx.tools.register(tool('working_state',
-    '主会话的近期约定。list 查看，add 用 kind、text 新增，update 用 id、text 修改，close 用 id 关闭。只记录明确的决定、约束、纠正和待答问题。',
-    { action: { type: 'string', enum: ['list', 'add', 'update', 'close'] }, id: string,
+    'assignments 查询派单 ID、进度和验收结论。约定用 list 查看，add 用 kind、text 新增，update 用 id、text 修改，close 用 id 关闭。',
+    { action: { type: 'string', enum: ['list', 'add', 'update', 'close', 'assignments'] }, id: string,
       kind: { type: 'string', enum: kinds }, text: string, offset: integer }, ['action'],
-    async (args, exec) => workingState((await read(exec)).items, args),
+    async (args, exec) => args.action === 'assignments'
+      ? ctx.u2chiefAssignments.execute('assignments', args, exec)
+      : workingState((await read(exec)).items, args),
     { ...jsonOutput, presentationMeta: (_, result) => result.entry ? { u2chiefState: result.entry } : null }))
 }

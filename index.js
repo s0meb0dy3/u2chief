@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createAssignments } from './assignments.js'
 
 export const inject = [
   'profileContext', 'connection', 'sessionController', 'sessions',
-  'workingDirectory', 'agentPresets', 'workspaceRegistry', 'tools',
+  'workingDirectory', 'agentPresets', 'workspaceRegistry', 'tools', 'agents', 'jobs',
 ]
 
 const preset = 'u2chief'
+
+function profileRoot({ profileContext: profile }) {
+  return join(profile.name === 'desktop' ? profile.home : profile.dir, preset)
+}
 
 async function directory(path) {
   await mkdir(path, { recursive: true, mode: 0o700 })
@@ -31,8 +36,7 @@ async function readId(path) {
 // A pending ID survives failed responses. Only a confirmed, durable Session
 // graduates to main.id. A missing *confirmed* Session must never be recreated.
 export function mainConversation(ctx) {
-  const profile = ctx.profileContext
-  const root = join(profile.name === 'desktop' ? profile.home : profile.dir, preset)
+  const root = profileRoot(ctx)
   const binding = join(root, 'main.id')
   const pending = join(root, 'pending.id')
   let opening
@@ -64,7 +68,9 @@ export function mainConversation(ctx) {
         ctx.agentPresets.presetForSession(session) !== preset) return { error: 'mismatch' }
 
     // Older live agents may keep the previous preset until DSH restarts.
-    if (!['send_to_user', 'project_list', 'working_state'].every(name => ctx.tools.get(name, result.agent))) {
+    const dispatch = ctx.tools.get('assignment_create', result.agent)
+    if (!dispatch?.parameters?.properties?.description ||
+        !['send_to_user', 'project_list', 'working_state'].every(name => ctx.tools.get(name, result.agent))) {
       return { error: 'reload' }
     }
 
@@ -80,6 +86,10 @@ export function mainConversation(ctx) {
 
 export function apply(ctx) {
   const open = mainConversation(ctx)
+  const root = profileRoot(ctx)
+  const tasks = createAssignments(ctx, { root, boundId: () => readId(join(root, 'main.id')) })
+  ctx.provide('u2chiefAssignments', tasks)
+  tasks.start()
   // A blank DSH conversation may still expose its mode picker. Do not let a
   // different preset run a model step inside a conversation created for Chief.
   ctx.on('agent/pre-step', async ({ agent }, next) => {
@@ -97,7 +107,9 @@ export function apply(ctx) {
     requestBody: 'buffered',
     async fetch() {
       try {
-        return Response.json(await open())
+        const result = await open()
+        if (result.sessionId) tasks.recover().catch(error => ctx.logger.warn('u2chief 恢复任务失败', error))
+        return Response.json(result)
       } catch (error) {
         ctx.logger.warn('u2chief 主会话打开失败', error)
         return Response.json({ error: 'failed' }, { status: 500 })

@@ -34,9 +34,18 @@ window.__ModuleLoader__.load({
       zh: {
         reload: '主会话仍在使用旧版工具。请完全退出 DSH 后重新打开。',
         model: '选择模型', undelivered: '本轮未能送达回复，请重试。',
+        thinking: '正在思考', working: '正在处理', planning: '正在安排下一步', replying: '正在整理回复',
+        dispatch: '正在安排任务', assign: '正在安排「{value}」', rework: '正在把修改意见交给原任务',
+        update: '正在补充任务要求', stop: '正在暂停任务', cancel: '正在取消任务',
+        review: '正在核对任务结果', conclusion: '正在记录验收结论', feedback: '正在整理任务反馈',
+        projects: '正在查找工作区', progress: '正在查看任务进度', history: '正在翻看对话记录',
+        state: '正在核对约定', read: '正在阅读文件', file: '正在阅读 {value}', files: '正在查看 {value} 个文件',
+        search: '正在查找文件和内容', write: '正在修改文件', command: '正在运行命令', jobs: '正在查看后台作业',
+        web: '正在搜索网页', fetch: '正在阅读网页', schedule: '正在处理定时任务', skill: '正在查看技能说明',
+        retrying: '正在重试', issue: '正在检查遇到的问题',
         copy: '复制', copied: '已复制', code: '代码', wrap: '换行', unwrap: '取消换行', footnotes: '脚注',
         welcome: '今天想先安排什么？',
-        scope: '告诉我项目和目标，我来核对资料、梳理优先级，跟进每个决定。',
+        scope: '告诉我项目和目标，我来安排 Worker 执行、核对结果，向你汇报。',
         copyFailed: '复制失败，请手动选择文本。',
         placeholder: '说说你的目标，或把待办清单贴在这里…',
         send: '发送消息',
@@ -51,9 +60,18 @@ window.__ModuleLoader__.load({
       en: {
         reload: 'The old toolset is still active. Quit DSH and reopen it.',
         model: 'Select model', undelivered: 'No reply delivered. Please retry.',
+        thinking: 'Thinking', working: 'Working', planning: 'Planning the next step', replying: 'Preparing a reply',
+        dispatch: 'Assigning a task', assign: 'Assigning “{value}”', rework: 'Sending feedback to the Worker',
+        update: 'Updating task instructions', stop: 'Pausing the task', cancel: 'Cancelling the task',
+        review: 'Checking the result', conclusion: 'Recording the review', feedback: 'Reviewing task feedback',
+        projects: 'Finding the workspace', progress: 'Checking task progress', history: 'Reviewing the conversation',
+        state: 'Checking decisions', read: 'Reading files', file: 'Reading {value}', files: 'Checking {value} files',
+        search: 'Searching files', write: 'Updating files', command: 'Running a command', jobs: 'Checking background jobs',
+        web: 'Searching the web', fetch: 'Reading a webpage', schedule: 'Checking schedules', skill: 'Reading skill instructions',
+        retrying: 'Retrying', issue: 'Checking an issue',
         copy: 'Copy', copied: 'Copied', code: 'Code', wrap: 'Wrap', unwrap: 'Unwrap', footnotes: 'Footnotes',
         welcome: 'What should we plan first?',
-        scope: 'Name a project and a goal. I can check the details, prioritize work and track decisions.',
+        scope: 'Tell me the project and goal. I can dispatch a Worker, verify the result and report back.',
         copyFailed: 'Copy failed. Select the text to copy it manually.',
         placeholder: 'Describe your goal or paste a to-do list…',
         send: 'Send message',
@@ -65,6 +83,73 @@ window.__ModuleLoader__.load({
         mismatch: 'The session mode or directory changed. The original conversation has been preserved.',
         retry: 'Retry',
       },
+    }
+
+    const activityKinds = {
+      assignment_create: 'dispatch', assignment_send: 'update', assignment_stop: 'stop',
+      assignment_cancel: 'cancel', assignment_summary: 'conclusion', project_list: 'projects',
+      conversation_read: 'history', conversation_search: 'history', working_state: 'state',
+      read: 'read', read_image: 'read', glob: 'search', grep: 'search', write: 'write', edit: 'write',
+      bash: 'command', pwsh: 'command', web_search: 'web', web_fetch: 'fetch', skill: 'skill',
+      job_list: 'jobs', job_output: 'jobs', job_kill: 'jobs', schedule_list: 'schedule',
+      schedule_view: 'schedule', schedule_create: 'schedule', schedule_edit: 'schedule',
+    }
+
+    function brief(value) {
+      if (typeof value !== 'string') return ''
+      const text = value.replace(/[\s\p{Cf}\p{Cc}]+/gu, ' ').trim()
+      const chars = Array.from(text)
+      return chars.length > 60 ? chars.slice(0, 59).join('') + '…' : text
+    }
+
+    // Only display a recognised activity or a dedicated display field.
+    // Raw model output, shell arguments, partial JSON and tool results stay private.
+    function toolActivity(state, name, args) {
+      if (name === 'send_to_user' || name === 'ask_user_question') return
+      const kind = Object.hasOwn(activityKinds, name) ? activityKinds[name] : 'working'
+      const detail = brief(args?.description)
+      if (detail && ['dispatch', 'update', 'stop', 'cancel', 'conclusion', 'projects', 'history', 'state'].includes(kind)) {
+        return { detail }
+      }
+      if (kind === 'dispatch' && brief(args?.title)) return { kind: 'assign', value: brief(args.title) }
+      if (kind === 'update' && args?.reason === 'rework') return { kind: 'rework' }
+      if (kind === 'state' && args?.action === 'assignments') return { kind: 'progress' }
+      if (kind === 'read' && typeof args?.file_path === 'string') {
+        state.files ??= new Set()
+        state.files.add(args.file_path)
+        if (state.files.size > 1) return { kind: 'files', value: String(state.files.size) }
+        const file = brief(args.file_path.split(/[\\/]/).at(-1))
+        if (file) return { kind: 'file', value: file }
+      }
+      return { kind }
+    }
+
+    function trackActivity(state, { type, data }) {
+      if (type === 'turn/start' || type === 'turn/end') {
+        state.files = undefined
+        state.activity = undefined
+      } else if (type === 'user/message' && data.source.kind === 'user') {
+        state.activity = { kind: 'thinking' }
+      } else if (type === 'user/message' && data.source.kind === 'u2chief-task-report') {
+        state.activity = { kind: data.source.state === 'review' ? 'review' : 'feedback' }
+      } else if (type === 'step/start') {
+        state.files = undefined
+      } else if (type === 'llm/retry') {
+        state.activity = { kind: 'retrying' }
+      } else if (type === 'assistant/live-chunk') {
+        const chunk = data.chunk
+        if (chunk?.type === 'tool-call-delta' && chunk.name) {
+          state.activity = toolActivity(state, chunk.name) ?? state.activity
+        }
+      } else if (type === 'tool/call') {
+        let args
+        try { args = JSON.parse(data.arguments) } catch { /* Incomplete arguments have a category only. */ }
+        state.activity = toolActivity(state, data.name, args) ?? state.activity
+      } else if (type === 'tool/result') {
+        if (data.error || data.message?.isError) state.activity = { kind: 'issue' }
+        else if (data.meta?.u2chief?.messages?.length) state.activity = { kind: 'planning' }
+        else if (data.meta?.u2chiefTask?.state === 'completed') state.activity = { kind: 'replying' }
+      }
     }
 
     // DSH passes individual events to view definitions without a session ID.
@@ -96,6 +181,7 @@ window.__ModuleLoader__.load({
           for (const { event } of entries) {
             owned.add(event)
             const { data } = event
+            trackActivity(state, event)
             if (event.type === 'turn/start') {
               state.pending.clear()
               state.question = ''
@@ -104,6 +190,9 @@ window.__ModuleLoader__.load({
               if (data.source.kind === 'user') {
                 state.question = data.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
                 state.reminded = false
+                state.hasReply = false
+              } else if (data.source.kind === 'u2chief-task-report') {
+                state.question = ''
                 state.hasReply = false
               } else if (data.source.kind === 'u2chief-retry') state.reminded = true
             } else if (event.type === 'tool/call' && data.name === 'send_to_user') {
@@ -133,7 +222,7 @@ window.__ModuleLoader__.load({
           windows.set(source, state)
         }
       }
-      return {
+      const definition = {
         kind: 'u2chief-message', target: 'chat',
         match(event) {
           if (!/^(assistant\/|tool\/|turn\/|step\/|user\/message|system\/message|llm\/retry|agent\/inbox)/.test(event.type)) return null
@@ -153,9 +242,42 @@ window.__ModuleLoader__.load({
             groupTree: 'turn', location: start.location, anchorSeq: start.event.seq, visibility: 'visible', data }
         },
       }
+      return { definition, activity(source) {
+        sync()
+        return windows.get(source)?.activity
+      } }
     }
 
     const bubbleStyles = `
+      /* Keep DSH's default progress row everywhere except this Chief composer. */
+      [data-conversation-scroll]:has(> [data-composer-seat] .u2chief-activity)
+        [data-chat-running] { display: none }
+      .u2chief-activity {
+        display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 32px; flex: none;
+        width: min(calc(100% - 40px), var(--dsh-chat-content-width, 680px)); margin-inline: auto;
+        padding: 3px 0 9px; font-size: 14px; line-height: 1.45; font-weight: 500;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .u2chief-activity[hidden] { display: none }
+      .u2chief-activity > svg { flex: none; color: var(--dsw-alias-state-business-primary) }
+      .u2chief-activity > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+      @media (prefers-reduced-motion: no-preference) {
+        .u2chief-activity > svg { animation: chief-nod 2.8s ease-in-out infinite; transform-origin: 50% 75% }
+        .u2chief-activity circle { transform-box: fill-box; transform-origin: center; animation: chief-ping 1.65s ease-in-out infinite }
+        .u2chief-activity circle:nth-of-type(2) { animation-delay: .16s }
+        .u2chief-activity circle:nth-of-type(3) { animation-delay: .32s }
+        .u2chief-activity > span { animation: chief-arrive .18s ease-out }
+      }
+      @keyframes chief-nod {
+        0%, 60%, 100% { transform: rotate(0) }
+        70% { transform: rotate(-7deg) translateY(-1px) }
+        82% { transform: rotate(5deg) }
+      }
+      @keyframes chief-ping {
+        0%, 48%, 100% { transform: translateY(0) scale(1) }
+        23% { transform: translateY(-1.3px) scale(1.24) }
+      }
+      @keyframes chief-arrive { from { opacity: .32; transform: translateY(2px) } }
       .u2chief-group {
         --chief-ink: var(--dsw-alias-label-primary);
         --chief-muted: var(--dsw-alias-label-secondary);
@@ -255,6 +377,24 @@ window.__ModuleLoader__.load({
         ...[[4, 5], [12, 10], [20, 5]].map(([cx, cy]) => h('circle', { key: cx, cx, cy, r: 2.5 })))
     }
 
+    function Activity({ source, events, t }) {
+      const activity = useSyncExternalStore(
+        changed => source.subscribe(changed), () => events.activity(source))
+      const label = activity?.detail || brief(t(activity?.kind ?? 'thinking')
+        .replace('{value}', () => activity?.value ?? ''))
+      // Short calls should not flicker through several labels in a frame.
+      // Only changes are delayed. An idle Session unmounts the row immediately.
+      const [shown, setShown] = useState(() => ({ label, since: Date.now() }))
+      useEffect(() => {
+        if (shown.label === label) return
+        const timer = setTimeout(() => setShown({ label, since: Date.now() }),
+          Math.max(0, shown.since + 800 - Date.now()))
+        return () => clearTimeout(timer)
+      }, [shown, label])
+      return h('div', { className: 'u2chief-activity', role: 'status', 'aria-live': 'polite', 'aria-atomic': true },
+        h(Mark, { size: 24 }), h('span', { key: shown.label, title: shown.label }, shown.label))
+    }
+
     return {
       inject: ['slots', 'locale', 'uiWorkspace', 'sessions', 'modelDirectories', 'uiConversation'],
       apply(ctx) {
@@ -270,7 +410,20 @@ window.__ModuleLoader__.load({
           name: 'conversation.chat.node', key: 'u2chief-message', locale: id,
         }, Reply))
         const opened = { current: null }
-        ctx.uiConversation.events.register(chiefEvents(ctx, opened))
+        const events = chiefEvents(ctx, opened)
+        ctx.uiConversation.events.register(events.definition)
+
+        function ActivityDock({ session, useProjection, useSessionStatus }) {
+          const preset = useProjection('agentPreset')
+          const waiting = useSessionStatus(rows => !!rows.get(session.sessionId)?.pendingInteraction)
+          if (!session.running || (preset !== id && opened.current !== session.sessionId)) return null
+          if (waiting) return h('div', { className: 'u2chief-activity', hidden: true })
+          const source = ctx.sessions.binding(session.sessionId)?.eventSource
+          return source ? h(Activity, { source, events, t, key: session.sessionId }) : null
+        }
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'u2chief-activity', order: -10, locale: id,
+        }, ActivityDock))
 
         // DSH disables the blank composer without a registered Workspace.
         // Send the first message to the existing Session, then yield to DSH.
